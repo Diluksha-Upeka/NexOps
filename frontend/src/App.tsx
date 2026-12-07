@@ -57,6 +57,11 @@ function severityColor(severity: string): string {
   return { critical: 'critical', high: 'high', medium: 'medium', low: 'low' }[severity] ?? 'medium';
 }
 
+function incidentDisplayId(id: string): string {
+  const compact = id.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6).toUpperCase();
+  return `INC-${compact || 'NEW'}`;
+}
+
 type Page = 'dashboard' | 'orchestration' | 'observability';
 
 /* ── Workflow stage map ── */
@@ -463,7 +468,7 @@ function DashboardPage({
   onDismissError,
 }: DashboardProps) {
   const [simScenario, setSimScenario] = useState('db_conn_exhaustion');
-  const [viewMode, setViewMode] = useState<'multiagent' | 'timeline' | 'audit'>('multiagent');
+  const [viewMode, setViewMode] = useState<'multiagent' | 'timeline' | 'audit'>('timeline');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'open' | 'investigating' | 'resolved'>('all');
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
@@ -514,8 +519,8 @@ function DashboardPage({
       <div className="page-header">
         <div>
           <div className="eyebrow">LIVE OPERATIONS / LANGGRAPH</div>
-          <h1 className="page-title">Command center</h1>
-          <p className="page-subtitle">Turn noisy telemetry into an explainable, human-approved recovery.</p>
+          <h1 className="page-title">What is happening now</h1>
+          <p className="page-subtitle">Watch the service, agents, and recovery decision in one place.</p>
         </div>
         <div className="header-actions">
           <select
@@ -606,14 +611,23 @@ function DashboardPage({
                   key={incident.id}
                   className={`incident-row ${selectedIncident?.id === incident.id ? 'selected' : ''}`}
                   onClick={() => onSelectIncident(incident)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      onSelectIncident(incident);
+                    }
+                  }}
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={selectedIncident?.id === incident.id}
+                  aria-label={`${incidentDisplayId(incident.id)}, ${incident.title}, ${incident.severity} severity, ${incident.status}`}
                 >
                   <span className={`incident-severity ${severityColor(incident.severity)}`} />
                   <div className="incident-info">
+                    <span className="incident-id">{incidentDisplayId(incident.id)}</span>
                     <div className="incident-title">{incident.title}</div>
                     <div className="incident-meta">
                       <span>{incident.severity}</span>
-                      <span>·</span>
-                      <span>{incident.service}</span>
                     </div>
                   </div>
                   <span className={`incident-status-badge ${incident.status}`}>
@@ -632,8 +646,8 @@ function DashboardPage({
               {/* Incident Header */}
               <div className="detail-header">
                 <div className="detail-title-group">
+                  <span className="incident-id detail-id">{incidentDisplayId(selectedIncident.id)}</span>
                   <h2>{selectedIncident.title}</h2>
-                  <p>{selectedIncident.description || `Service: ${selectedIncident.service}`}</p>
                 </div>
                 <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
                   <span className={`severity-badge ${severityColor(selectedIncident.severity)}`}>
@@ -664,6 +678,23 @@ function DashboardPage({
                 </div>
               </div>
 
+              <details className="incident-facts">
+                <summary>
+                  <span><FileTextIcon size={15} /> Incident details</span>
+                  <small>Service, source, timing, and description</small>
+                </summary>
+                <div className="incident-facts-body">
+                  <p>{selectedIncident.description || 'No additional description was provided.'}</p>
+                  <dl>
+                    <div><dt>Full ID</dt><dd><code>{selectedIncident.id}</code></dd></div>
+                    <div><dt>Service</dt><dd>{selectedIncident.service}</dd></div>
+                    <div><dt>Source</dt><dd>{selectedIncident.source}</dd></div>
+                    <div><dt>Detected</dt><dd>{new Date(selectedIncident.started_at).toLocaleString()}</dd></div>
+                    {selectedIncident.scenario_key && <div><dt>Scenario</dt><dd>{selectedIncident.scenario_key.replaceAll('_', ' ')}</dd></div>}
+                  </dl>
+                </div>
+              </details>
+
               {/* Loading bar when investigating */}
               {investigating && (
                 <div className="loading-bar">
@@ -681,13 +712,13 @@ function DashboardPage({
                     className={`view-mode-btn ${viewMode === 'multiagent' ? 'active' : ''}`}
                     onClick={() => setViewMode('multiagent')}
                   >
-                    <NetworkIcon size={12} /> Multi-Agent Graph
+                    <NetworkIcon size={12} /> Agent details
                   </button>
                   <button
                     className={`view-mode-btn ${viewMode === 'timeline' ? 'active' : ''}`}
                     onClick={() => setViewMode('timeline')}
                   >
-                    <ActivityIcon size={12} /> Pipeline Timeline
+                    <ActivityIcon size={12} /> Live progress
                   </button>
                   <button
                     className={`view-mode-btn ${viewMode === 'audit' ? 'active' : ''}`}
@@ -926,42 +957,57 @@ function LiveSystemStage({
   const activeIncident = selectedIncident ?? incidents.find((item) => item.status !== 'resolved') ?? null;
   const active = Boolean(activeIncident && activeIncident.status !== 'resolved');
   const evidenceSources = new Set(currentRun?.evidence.map((item) => item.source_type) ?? []);
+  const finished = currentRun?.status === 'completed' || activeIncident?.status === 'resolved';
+  const waiting = Boolean(currentRun?.is_awaiting_approval);
+  const phase = waiting ? 'approval' : finished ? 'recovered' : investigating ? 'investigating' : active ? 'detected' : 'healthy';
+  const phaseCopy = {
+    healthy: { eyebrow: 'Everything looks good', title: 'ShopAPI is healthy', detail: 'Ravel is watching requests and waiting for a real signal.' },
+    detected: { eyebrow: 'Incident detected', title: 'Customer requests are being affected', detail: 'Start an investigation to let the agent team find the cause.' },
+    investigating: { eyebrow: 'Investigation in progress', title: 'Agents are collecting evidence', detail: 'Logs, metrics, traces, and recent changes are being checked together.' },
+    approval: { eyebrow: 'Your decision is needed', title: 'A safe fix is ready for review', detail: 'Nothing changes until a person approves the proposed action.' },
+    recovered: { eyebrow: 'Recovery verified', title: 'The service is stable again', detail: 'Ravel checked the result and saved the investigation trail.' },
+  }[phase];
   const agentState = (source: string) =>
-    investigating ? 'working' : evidenceSources.has(source) ? 'done' : active ? 'ready' : 'idle';
+    evidenceSources.has(source) ? 'done' : investigating ? 'working' : active ? 'ready' : 'idle';
 
   return (
     <section className="live-stage" aria-label="Live ShopAPI and multi-agent activity">
       <div className="live-stage-head">
         <div>
-          <span className="live-kicker"><span className="live-dot" /> LIVE SYSTEM</span>
-          <strong>See the incident happen</strong>
+          <span className="live-kicker"><span className="live-dot" /> LIVE</span>
+          <strong>{phaseCopy.eyebrow}</strong>
         </div>
         <span className={`service-pill ${backendOnline ? 'online' : 'offline'}`}>
           {backendOnline ? 'Stack online' : 'Start backend to stream'}
         </span>
       </div>
 
-      <div className="system-flow">
-        <div className={`flow-panel shop-panel ${active ? 'degraded' : ''}`}>
-          <div className="flow-panel-label">01 / SERVICE</div>
-          <div className="service-title"><CpuIcon size={20} /> ShopAPI</div>
-          <div className="endpoint-row"><code>GET /products</code><span>{active ? '5xx / slow' : '200 OK'}</span></div>
+      <div className={`system-story phase-${phase}`}>
+        <div className="story-copy" aria-live="polite">
+          <span>{phaseCopy.eyebrow}</span>
+          <h2>{phaseCopy.title}</h2>
+          <p>{phaseCopy.detail}</p>
+          {currentRun?.evidence.length ? <b>{currentRun.evidence.length} real signals collected</b> : null}
+        </div>
+        <div className="system-flow">
+        <div className={`flow-panel shop-panel ${active && !finished ? 'degraded' : ''} ${finished ? 'recovered' : ''}`}>
+          <div className="flow-panel-label">SERVICE</div>
+          <div className="service-title"><CpuIcon size={22} /> <span>ShopAPI<small>Customer storefront</small></span></div>
+          <div className="endpoint-row"><span>Request health</span><strong>{finished ? 'Recovered' : active ? 'Slow / failing' : 'Healthy'}</strong></div>
           <div className="request-stream" aria-hidden="true">
             {[0, 1, 2, 3, 4].map((item) => <i key={item} style={{ '--pulse': item } as React.CSSProperties} />)}
           </div>
           <div className="service-metric">
             <span>p95 latency</span>
-            <strong>{active ? '1,420 ms' : '84 ms'}</strong>
+            <strong>{active && !finished ? '1,420 ms' : '84 ms'}</strong>
           </div>
         </div>
 
-        <div className={`flow-arrow ${active ? 'hot' : ''}`}>
-          <span>{active ? 'INCIDENT' : 'TELEMETRY'}</span><b>→</b>
-        </div>
+        <div className={`signal-path ${active ? 'hot' : ''}`} aria-hidden="true"><span /></div>
 
         <div className="flow-panel swarm-panel">
-          <div className="flow-panel-label">02 / LANGGRAPH TEAM</div>
-          <div className="swarm-head"><BrainIcon size={18} /> Commander <span>{investigating ? 'routing' : active ? 'ready' : 'watching'}</span></div>
+          <div className="flow-panel-label">AGENT TEAM</div>
+          <div className="swarm-head"><BrainIcon size={20} /> Commander <span>{investigating ? 'coordinating' : active ? 'ready' : 'watching'}</span></div>
           <div className="agent-mini-grid">
             {[
               ['logs', 'Logs', FileTextIcon],
@@ -971,18 +1017,19 @@ function LiveSystemStage({
             ].map(([source, label, Icon]) => {
               const MiniIcon = Icon as typeof ActivityIcon;
               const state = agentState(source as string);
-              return <div className={`agent-mini ${state}`} key={source as string}><MiniIcon size={13} /><span>{label as string}</span><i /></div>;
+              return <div className={`agent-mini ${state}`} key={source as string}><MiniIcon size={16} /><span>{label as string}</span><small>{state === 'done' ? 'Found signal' : state === 'working' ? 'Checking…' : state === 'ready' ? 'Ready' : 'Watching'}</small><i /></div>;
             })}
           </div>
         </div>
 
-        <div className="flow-arrow"><span>DECISION</span><b>→</b></div>
+        <div className={`signal-path ${investigating || waiting || finished ? 'active' : ''}`} aria-hidden="true"><span /></div>
 
-        <div className={`flow-panel outcome-panel ${currentRun?.is_awaiting_approval ? 'waiting' : ''}`}>
-          <div className="flow-panel-label">03 / SAFE RECOVERY</div>
+        <div className={`flow-panel outcome-panel ${waiting ? 'waiting' : ''} ${finished ? 'recovered' : ''}`}>
+          <div className="flow-panel-label">SAFE RECOVERY</div>
           <ShieldIcon size={22} />
-          <strong>{currentRun?.is_awaiting_approval ? 'Approval needed' : currentRun ? 'Evidence synthesized' : 'Human stays in control'}</strong>
-          <span>{currentRun?.evidence.length ?? 0} cited signals</span>
+          <strong>{waiting ? 'Waiting for you' : finished ? 'Fix verified' : currentRun ? 'Building a safe plan' : 'Human stays in control'}</strong>
+          <span>{waiting ? 'Review before anything changes' : finished ? 'Service checks passed' : `${currentRun?.evidence.length ?? 0} signals collected`}</span>
+        </div>
         </div>
       </div>
 

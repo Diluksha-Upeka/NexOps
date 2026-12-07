@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import type { AgentMessage, Incident, RunDetail } from './api';
+import { useState, type ReactNode } from 'react';
+import type { AgentMessage, AgentReport, Incident, RunDetail } from './api';
 import {
   BrainIcon,
   ShieldIcon,
@@ -28,13 +28,27 @@ interface MultiAgentViewProps {
 
 export function MultiAgentView({
   currentRun,
-  incident,
   investigating,
   onApproval,
 }: MultiAgentViewProps) {
   const [activeTab, setActiveTab] = useState<'topology' | 'messages' | 'memory' | 'tools'>('topology');
   const [selectedAgent, setSelectedAgent] = useState<string>('supervisor');
   const [messageRoleFilter, setMessageRoleFilter] = useState<'all' | 'supervisor' | 'workers' | 'human'>('all');
+
+  const reportFor = (...roles: string[]): AgentReport | undefined =>
+    currentRun?.agent_reports?.find((report) => roles.includes(report.agent_role));
+
+  const agentStatus = (
+    report: AgentReport | undefined,
+    options: { waiting?: boolean; active?: boolean } = {},
+  ): 'idle' | 'running' | 'completed' | 'waiting' | 'error' => {
+    if (options.waiting) return 'waiting';
+    if (report?.status === 'failed' || report?.status === 'error') return 'error';
+    if (report?.status === 'running') return 'running';
+    if (report) return 'completed';
+    if (options.active) return 'running';
+    return 'idle';
+  };
 
   // Multi-agent metadata
   const agentProfiles: Record<string, {
@@ -57,7 +71,10 @@ export function MultiAgentView({
       tools: ['plan_investigation', 'query_long_term_memory', 'synthesize_evidence', 'route_sufficiency'],
       retries: 2,
       timeout: '30s',
-      status: investigating ? 'running' : currentRun?.is_awaiting_approval ? 'waiting' : currentRun ? 'completed' : 'idle',
+      status: agentStatus(reportFor('supervisor', 'incident_commander'), {
+        active: investigating,
+        waiting: currentRun?.is_awaiting_approval,
+      }),
     },
     logs: {
       title: 'Log Forensics Agent',
@@ -68,7 +85,7 @@ export function MultiAgentView({
       tools: ['query_logs'],
       retries: 3,
       timeout: '12s',
-      status: investigating ? 'running' : currentRun ? 'completed' : 'idle',
+      status: agentStatus(reportFor('logs', 'log_forensics'), { active: investigating }),
     },
     metrics: {
       title: 'Telemetry & Metrics Agent',
@@ -79,7 +96,7 @@ export function MultiAgentView({
       tools: ['query_metrics'],
       retries: 3,
       timeout: '12s',
-      status: investigating ? 'running' : currentRun ? 'completed' : 'idle',
+      status: agentStatus(reportFor('metrics', 'telemetry_metrics'), { active: investigating }),
     },
     traces: {
       title: 'Distributed Tracing Agent',
@@ -90,7 +107,7 @@ export function MultiAgentView({
       tools: ['query_traces'],
       retries: 3,
       timeout: '12s',
-      status: investigating ? 'running' : currentRun ? 'completed' : 'idle',
+      status: agentStatus(reportFor('traces', 'distributed_tracing'), { active: investigating }),
     },
     changes: {
       title: 'Change Auditor Agent',
@@ -101,7 +118,7 @@ export function MultiAgentView({
       tools: ['query_changes'],
       retries: 3,
       timeout: '10s',
-      status: investigating ? 'running' : currentRun ? 'completed' : 'idle',
+      status: agentStatus(reportFor('changes', 'change_auditor'), { active: investigating }),
     },
     safety: {
       title: 'Remediation Safety Officer',
@@ -112,150 +129,23 @@ export function MultiAgentView({
       tools: ['map_cause_to_action', 'verify_blast_radius', 'generate_rollback_plan'],
       retries: 2,
       timeout: '15s',
-      status: currentRun?.is_awaiting_approval ? 'waiting' : currentRun?.proposed_action ? 'completed' : 'idle',
+      status: agentStatus(reportFor('safety', 'safety_officer'), {
+        active: Boolean(investigating && currentRun?.proposed_action),
+        waiting: currentRun?.is_awaiting_approval,
+      }),
     },
   };
 
   const currentAgent = agentProfiles[selectedAgent] || agentProfiles.supervisor;
   const SelectedIcon = currentAgent.icon;
 
-  // Inter-agent messages fallback if backend just ran
-  const messages: AgentMessage[] = currentRun?.agent_messages && currentRun.agent_messages.length > 0
-    ? currentRun.agent_messages
-    : [
-        {
-          id: 'msg-1',
-          timestamp: new Date().toLocaleTimeString(),
-          sender_role: 'supervisor',
-          recipient_role: 'supervisor',
-          message_type: 'supervisor_decision',
-          summary: `Incident Commander triaged incident: ${incident?.title || 'Active incident'}`,
-        },
-        {
-          id: 'msg-2',
-          timestamp: new Date().toLocaleTimeString(),
-          sender_role: 'supervisor',
-          recipient_role: 'log_forensics',
-          message_type: 'task_delegation',
-          summary: 'Delegated log scan: inspect error codes and connection pool timeouts.',
-        },
-        {
-          id: 'msg-3',
-          timestamp: new Date().toLocaleTimeString(),
-          sender_role: 'supervisor',
-          recipient_role: 'telemetry_metrics',
-          message_type: 'task_delegation',
-          summary: 'Delegated metrics analysis: calculate P95 latency percentiles and error rates.',
-        },
-        {
-          id: 'msg-4',
-          timestamp: new Date().toLocaleTimeString(),
-          sender_role: 'supervisor',
-          recipient_role: 'distributed_tracing',
-          message_type: 'task_delegation',
-          summary: 'Delegated trace analysis: follow traceparent spans for slow DB queries.',
-        },
-        {
-          id: 'msg-5',
-          timestamp: new Date().toLocaleTimeString(),
-          sender_role: 'supervisor',
-          recipient_role: 'change_auditor',
-          message_type: 'task_delegation',
-          summary: 'Delegated change check: audit recent release tags and configuration drift.',
-        },
-        ...(currentRun?.evidence?.map((e, idx) => ({
-          id: `ev-msg-${idx}`,
-          timestamp: new Date().toLocaleTimeString(),
-          sender_role: e.source_type === 'logs' ? 'log_forensics' : e.source_type === 'metrics' ? 'telemetry_metrics' : e.source_type === 'traces' ? 'distributed_tracing' : 'change_auditor',
-          recipient_role: 'supervisor',
-          message_type: 'evidence_report',
-          summary: e.summary,
-          confidence: e.confidence ?? 0.85,
-        })) || []),
-        ...(currentRun?.is_awaiting_approval ? [
-          {
-            id: 'msg-safety',
-            timestamp: new Date().toLocaleTimeString(),
-            sender_role: 'safety_officer',
-            recipient_role: 'supervisor',
-            message_type: 'supervisor_decision',
-            summary: 'Safety Officer validated allowlisted remediation catalog: zero external blast radius.',
-          },
-          {
-            id: 'msg-human',
-            timestamp: new Date().toLocaleTimeString(),
-            sender_role: 'supervisor',
-            recipient_role: 'human_operator',
-            message_type: 'human_intervention',
-            summary: 'Execution paused at Approval Gate. Awaiting human-in-the-loop decision.',
-          },
-        ] : []),
-      ];
+  const messages: AgentMessage[] = currentRun?.agent_messages ?? [];
 
   // Tool executions
-  const toolCalls = currentRun?.tool_executions && currentRun.tool_executions.length > 0
-    ? currentRun.tool_executions
-    : [
-        {
-          tool_name: 'query_logs',
-          invoked_by: 'log_forensics',
-          parameters: { service: incident?.service || 'shopapi', limit: 100 },
-          success: true,
-          latency_ms: 22.4,
-          output_summary: 'Scanned 100 structured logs; extracted error codes and connection signatures.',
-        },
-        {
-          tool_name: 'query_metrics',
-          invoked_by: 'telemetry_metrics',
-          parameters: { service: incident?.service || 'shopapi', metric: 'request_duration' },
-          success: true,
-          latency_ms: 18.2,
-          output_summary: 'Calculated P95 latency (1420ms); elevated above SLA threshold.',
-        },
-        {
-          tool_name: 'query_traces',
-          invoked_by: 'distributed_tracing',
-          parameters: { service: incident?.service || 'shopapi', limit: 100 },
-          success: true,
-          latency_ms: 31.0,
-          output_summary: 'Traversed W3C spans; isolated 5 slow database spans on catalog query.',
-        },
-        {
-          tool_name: 'query_changes',
-          invoked_by: 'change_auditor',
-          parameters: { service: incident?.service || 'shopapi', limit: 50 },
-          success: true,
-          latency_ms: 14.5,
-          output_summary: 'Audited 50 change events; identified recent deployment revision.',
-        },
-      ];
+  const toolCalls = currentRun?.tool_executions ?? [];
 
   // Memory matches
-  const memoryItems = currentRun?.memory_matches && currentRun.memory_matches.length > 0
-    ? currentRun.memory_matches
-    : [
-        {
-          pattern_id: 'LTM-001',
-          pattern_key: 'db_conn_exhaustion',
-          title: 'ShopAPI Connection Pool Exhaustion under Peak Traffic',
-          effective_remediation: 'Reset pool or scale max connections and recycle idle connections.',
-          similarity: 0.92,
-        },
-        {
-          pattern_id: 'LTM-002',
-          pattern_key: 'db_latency',
-          title: 'Unindexed Catalog Query Degradation',
-          effective_remediation: 'Disable simulated latency fault or trigger cache warming.',
-          similarity: 0.88,
-        },
-        {
-          pattern_id: 'LTM-003',
-          pattern_key: 'bad_release',
-          title: 'Regression in v1.4.2 Serialization Query',
-          effective_remediation: 'Roll back to release v1.4.1 or apply hotfix configuration.',
-          similarity: 0.74,
-        },
-      ];
+  const memoryItems = currentRun?.memory_matches ?? [];
 
   const totalToolLatencyMs = toolCalls.reduce((acc, t) => acc + t.latency_ms, 0);
   const successfulTools = toolCalls.filter((t) => t.success).length;
@@ -276,11 +166,11 @@ export function MultiAgentView({
       <div className="multiagent-kpi-bar">
         <div className="kpi-chip">
           <span className="kpi-label">Tool Calls</span>
-          <strong>{successfulTools}/{toolCalls.length} passed</strong>
+          <strong>{toolCalls.length ? `${successfulTools}/${toolCalls.length} passed` : 'Not started'}</strong>
         </div>
         <div className="kpi-chip">
           <span className="kpi-label">Tool Latency</span>
-          <strong>{totalToolLatencyMs.toFixed(1)} ms</strong>
+          <strong>{toolCalls.length ? `${totalToolLatencyMs.toFixed(1)} ms` : '—'}</strong>
         </div>
         <div className="kpi-chip">
           <span className="kpi-label">Peak Confidence</span>
@@ -328,6 +218,15 @@ export function MultiAgentView({
             <div
               className={`agent-card supervisor-card ${selectedAgent === 'supervisor' ? 'selected' : ''}`}
               onClick={() => setSelectedAgent('supervisor')}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  setSelectedAgent('supervisor');
+                }
+              }}
+              role="button"
+              tabIndex={0}
+              aria-pressed={selectedAgent === 'supervisor'}
             >
               <div className="agent-card-header">
                 <div className="agent-avatar supervisor">
@@ -368,6 +267,15 @@ export function MultiAgentView({
                   key={key}
                   className={`agent-card worker-card ${selectedAgent === key ? 'selected' : ''}`}
                   onClick={() => setSelectedAgent(key)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      setSelectedAgent(key);
+                    }
+                  }}
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={selectedAgent === key}
                 >
                   <div className="agent-card-header">
                     <div className={`agent-avatar ${key}`}>
@@ -397,6 +305,15 @@ export function MultiAgentView({
             <div
               className={`agent-card safety-card ${selectedAgent === 'safety' ? 'selected' : ''}`}
               onClick={() => setSelectedAgent('safety')}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  setSelectedAgent('safety');
+                }
+              }}
+              role="button"
+              tabIndex={0}
+              aria-pressed={selectedAgent === 'safety'}
             >
               <div className="agent-card-header">
                 <div className="agent-avatar safety">
@@ -476,6 +393,14 @@ export function MultiAgentView({
             ))}
           </div>
           <div className="messages-stream">
+            {filteredMessages.length === 0 && (
+              <EmptyAgentState
+                icon={<MessageSquareIcon size={22} />}
+                title={messages.length ? 'No messages match this filter' : 'No agent messages yet'}
+                detail={messages.length ? 'Choose another role to see the recorded conversation.' : 'Start an investigation to watch real delegation and evidence messages appear here.'}
+                live={investigating}
+              />
+            )}
             {filteredMessages.map((msg, i) => (
               <div className={`message-item ${msg.message_type}`} key={msg.id || i}>
                 <div className="message-header">
@@ -514,11 +439,11 @@ export function MultiAgentView({
             <div className="short-term-grid">
               <div className="memory-stat-card">
                 <span className="stat-label">Thread ID</span>
-                <span className="stat-code">{currentRun?.thread_id || 'thread-active-sess'}</span>
+                <span className="stat-code">{currentRun?.thread_id || 'Not started'}</span>
               </div>
               <div className="memory-stat-card">
                 <span className="stat-label">Investigation Round</span>
-                <span className="stat-val">{currentRun?.evidence?.length ? 'Round 1 / 2 (Bounded)' : 'Round 1'}</span>
+                <span className="stat-val">{currentRun ? 'Round 1 / 2 (Bounded)' : 'Not started'}</span>
               </div>
               <div className="memory-stat-card">
                 <span className="stat-label">Evidence Scratchpad</span>
@@ -526,7 +451,7 @@ export function MultiAgentView({
               </div>
               <div className="memory-stat-card">
                 <span className="stat-label">Checkpoint Persistence</span>
-                <span className="stat-val success">MemorySaver / AsyncPostgres</span>
+                <span className={`stat-val ${currentRun ? 'success' : ''}`}>{currentRun ? 'Checkpoint active' : 'Standby'}</span>
               </div>
             </div>
           </div>
@@ -540,6 +465,14 @@ export function MultiAgentView({
               The Incident Commander queried historical post-mortems using symptom semantic similarity to guide worker task planning.
             </p>
             <div className="long-term-grid">
+              {memoryItems.length === 0 && (
+                <EmptyAgentState
+                  icon={<DatabaseIcon size={22} />}
+                  title="No memory matches recorded"
+                  detail="Historical matches will appear after the commander performs a retrieval."
+                  live={investigating}
+                />
+              )}
               {memoryItems.map((item) => (
                 <div className="memory-pattern-card" key={item.pattern_id}>
                   <div className="pattern-header">
@@ -568,6 +501,14 @@ export function MultiAgentView({
             <span>Structured Tool Calling & Audited Executions</span>
           </div>
           <div className="tools-grid">
+            {toolCalls.length === 0 && (
+              <EmptyAgentState
+                icon={<TerminalIcon size={22} />}
+                title="No tool calls recorded"
+                detail="Audited inputs, latency, and outputs will appear when agents begin collecting evidence."
+                live={investigating}
+              />
+            )}
             {toolCalls.map((t, i) => (
               <div className="tool-card" key={i}>
                 <div className="tool-card-header">
@@ -618,6 +559,28 @@ export function MultiAgentView({
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function EmptyAgentState({
+  icon,
+  title,
+  detail,
+  live = false,
+}: {
+  icon: ReactNode;
+  title: string;
+  detail: string;
+  live?: boolean;
+}) {
+  return (
+    <div className="agent-empty-state" role="status" aria-live="polite">
+      <span className={`agent-empty-icon ${live ? 'live' : ''}`}>{icon}</span>
+      <div>
+        <strong>{live ? 'Waiting for the first event…' : title}</strong>
+        <p>{detail}</p>
+      </div>
     </div>
   );
 }
